@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vaesr"
+version = "0.1.0"
+description = "EE 344: CVAE super-resolution on Fruits-360"
+requires-python = ">=3.9"
+# torch/torchvision are preinstalled on Colab; listed unpinned so pip keeps Colab's builds.
+dependencies = [
+    "torch",
+    "torchvision",
+    "numpy",
+    "pillow",
+    "pyyaml",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+lpips = ["lpips"]
+eval = ["lpips", "torchmetrics", "spandrel"]
+
+[tool.setuptools.packages.find]
+include = ["vaesr*"]

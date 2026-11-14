@@ -1,0 +1,67 @@
+# Shared defaults. Experiment configs inherit with `base: base.yaml` and override what they need.
+name: base
+seed: 0
+
+data:
+  dataset_name: fruits-360-100x100
+  repo_url: https://github.com/fruits-360/fruits-360-100x100
+  commit: bed1c24ee70de1569272de3882fbde88211c08b5   # pinned 2026-11-11; report this in the write-up
+  prepared_name: subset24
+  scale: 4                 # HR 100x100 -> LR 25x25
+  val_fraction: 0.05
+  fg_threshold: 0.94       # pixel is foreground if any channel < this (background is pure white)
+  train_classes:
+    - Apple Red 1
+    - Apple Granny Smith 1
+    - Banana 1
+    - Kiwi 1
+    - Strawberry 1
+    - Pineapple 1
+    - Watermelon 1
+    - Tomato 1
+    - Lemon 1
+    - Orange 1
+    - Avocado 1
+    - Pomegranate 1
+    - Raspberry 1
+    - Rambutan 1
+    - Carambola 1
+    - Pitahaya Red 1
+    - Eggplant 1
+    - Pepper Red 1
+    - Cauliflower 1
+    - Walnut 1
+  heldout_classes:         # never seen in training
+    - Peach 1
+    - Lychee 1
+    - Corn 1
+    - Cantaloupe 1
+
+model:
+  channels: 64
+  lr_blocks: 6
+  dec_blocks: 6
+  use_latent: true         # false -> deterministic CNN-L1 baseline
+  z_channels: 8            # spatial latent: z_channels x 25 x 25
+  class_cond: false        # Week-2 ablation
+
+loss:
+  l1: 1.0
+  bg_weight: 0.1           # L1 weight on white background (fruit = 1.0)
+  lpips: 0.0               # Week 1: try 0.1 (needs `pip install lpips`)
+  beta_max: 0.05           # KL weight after warm-up; TODO tune (see plan section 4.2)
+  kl_warmup: 5000          # steps for linear 0 -> beta_max
+
+train:
+  steps: 20000
+  batch_size: 32
+  lr: 2.0e-4
+  grad_clip: 1.0
+  amp: true                # fp16 autocast on CUDA
+  log_every: 100
+  eval_every: 1000         # validation + sample grid + checkpoint
+  val_images: 512
+
+eval:
+  num_samples: 4           # z samples per image for diversity / figure
+  grid_images: 8

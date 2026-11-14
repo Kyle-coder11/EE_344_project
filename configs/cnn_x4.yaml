@@ -1,0 +1,5 @@
+# CNN-L1 baseline: the same network with the latent removed (no prior/posterior/KL).
+base: base.yaml
+name: cnn_x4
+model:
+  use_latent: false
