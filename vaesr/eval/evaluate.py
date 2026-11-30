@@ -79,9 +79,15 @@ def load_run(cfg, device):
     return model, data, ckpt["step"]
 
 
-def run_evaluation(model, data, cfg, step):
+def run_evaluation(model, data, cfg, step, metrics=True):
+    """metrics.json + eval_test.png / eval_heldout.png; with metrics=False only the two figures."""
     scale, thr = cfg["data"]["scale"], cfg["data"]["fg_threshold"]
     out = run_dir(cfg)
+    if not metrics:
+        for name in ("test", "heldout"):
+            comparison_grid(model, Split(data[name], scale, thr), cfg, out / f"eval_{name}.png")
+        print(f"Wrote {out / 'eval_test.png'} and eval_heldout.png (metrics off)")
+        return None
     results = {"run": cfg["name"], "step": step}
     for name in ("test", "heldout"):
         split = Split(data[name], scale, thr)

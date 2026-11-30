@@ -1,0 +1,24 @@
+# cvae_x2_200 with batch 192, for a GPU with >= ~22 GB (L4 24 GB, A100 40 GB). Same model, data
+# and number of training images (192 x 3333 = 640k, ~76 epochs) as cvae_x2_200.yaml; only the
+# batch differs. Measured peak memory: ~8 GB at batch 64, ~13 GB at 128 -> ~18 GB expected here
+# (the log's mem_gb shows the real value). Out of memory? Use cvae_x2_200.yaml (batch 64).
+#
+# Why a bigger batch helps on an A100 but much less on an L4: at 100x100 feature maps the GPU
+# work per step is already large, but on an A100 each step is so fast that the fixed per-step
+# cost (Python, ~hundreds of kernel launches, optimizer) becomes a big share; 3x fewer steps
+# for the same images removes most of it. An L4 is limited by its memory bandwidth (~300 GB/s)
+# instead, so it gains little from batches above ~64: compare images/s (steps_per_s x batch).
+#
+# Its own run name: a run's batch size should not change halfway (steps and warm-up are in
+# steps), so start this as a separate run instead of resuming cvae_x2_200 with a new batch.
+base: cvae_x2_200.yaml
+name: cvae_x2_200_b192
+
+train:
+  batch_size: 192
+  steps: 3333
+  lr: 5.0e-4               # ~sqrt(3) x the batch-64 lr
+  eval_every: 333          # still ~10 sample grids / checkpoints over the run
+
+loss:
+  kl_warmup: 833           # 25% of training, as in the other configs

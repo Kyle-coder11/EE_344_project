@@ -8,6 +8,7 @@ data:
   commit: bed1c24ee70de1569272de3882fbde88211c08b5   # pinned 2026-11-11; report this in the write-up
   prepared_name: subset24
   scale: 4                 # HR 100x100 -> LR 25x25
+  hr_size: 100             # HR side in pixels; LR side = hr_size / scale
   val_fraction: 0.05
   fg_threshold: 0.94       # pixel is foreground if any channel < this (background is pure white)
   train_classes:
@@ -57,11 +58,14 @@ train:
   batch_size: 32
   lr: 2.0e-4
   grad_clip: 1.0
-  amp: true                # fp16 autocast on CUDA
+  amp: true                # autocast on CUDA: bf16 on A100/L4 (no GradScaler), fp16 on T4
+  channels_last: true      # NHWC memory layout: what tensor-core convs want
+  compile: false           # torch.compile the training forward; ~1 min compile, then faster
   log_every: 100
   eval_every: 1000         # validation + sample grid + checkpoint
-  val_images: 512
+  val_images: 512          # 0 = skip val metrics (sample grid + checkpoint are still saved)
 
 eval:
+  metrics: true            # false = after training only save eval_*.png grids, no metrics.json
   num_samples: 4           # z samples per image for diversity / figure
   grid_images: 8

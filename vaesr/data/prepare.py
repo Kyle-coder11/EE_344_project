@@ -6,6 +6,8 @@ Cold-start order (fastest first):
     3. otherwise                        -> download (vaesr.data.download), decode, save locally,
                                            and save to the Drive cache for the next session
 
+Every image is stored at data.hr_size x data.hr_size (default 100; 200 for cvae_x2_200.yaml).
+
     python -m vaesr.data.prepare --config configs/cvae_x4.yaml
 
 Splits (project plan section 2):
@@ -18,6 +20,7 @@ import json
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 import torch
@@ -28,24 +31,43 @@ from vaesr.data.download import fetch
 from vaesr.paths import cache_file, prepared_file, raw_dir
 
 
-def _read(path, size=100):
+def _read(path, size):
+    """Image as (size, size, 3) uint8: padded to a square with white, then resized.
+
+    Padding (not stretching) is how the official 100x100 branch was made from the original-size
+    crops, so a 200x200 image built here, downsampled x2, looks like a real 100x100 dataset image.
+    100x100-branch images are already square and 100x100: they pass through unchanged.
+    """
     im = Image.open(path).convert("RGB")
+    w, h = im.size
+    if w != h:
+        s = max(w, h)
+        canvas = Image.new("RGB", (s, s), (255, 255, 255))
+        canvas.paste(im, ((s - w) // 2, (s - h) // 2))
+        im = canvas
     if im.size != (size, size):
-        im = im.resize((size, size), Image.BICUBIC)
+        im = im.resize((size, size), Image.BICUBIC)  # PIL antialiases when shrinking
     return np.asarray(im)
 
 
-def _load_images(paths):
+def _load_images(paths, size):
+    # Filled in place: no list of arrays + np.stack copy (matters at 200x200: ~1 GB for train).
+    out = np.empty((len(paths), size, size, 3), dtype=np.uint8)
     # PIL releases the GIL while decoding, so threads use every CPU core.
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
-        out = np.stack(list(pool.map(_read, paths, chunksize=256)))
+        for i, im in enumerate(pool.map(partial(_read, size=size), paths)):
+            out[i] = im
     return torch.from_numpy(out).permute(0, 3, 1, 2).contiguous()  # (N, 3, H, W)
 
 
 def _meta(cfg):
     d = cfg["data"]
-    return {k: d[k] for k in ("commit", "train_classes", "heldout_classes", "val_fraction")} | {
+    meta = {k: d[k] for k in ("commit", "train_classes", "heldout_classes", "val_fraction")} | {
         "seed": cfg["seed"]}
+    # Only recorded when not the default, so existing 100x100 caches (subset24) stay valid.
+    if d.get("hr_size", 100) != 100:
+        meta["hr_size"] = d["hr_size"]
+    return meta
 
 
 def _is_current(path, cfg):
@@ -92,7 +114,8 @@ def build(cfg, out_path):
             "num_train_classes": len(train_classes)}
     for name, (paths, labels) in splits.items():
         print(f"  decoding {name:<8} {len(paths):>6,} images")
-        data[name] = {"hr": _load_images(paths), "label": torch.from_numpy(labels).long()}
+        data[name] = {"hr": _load_images(paths, d.get("hr_size", 100)),
+                      "label": torch.from_numpy(labels).long()}
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(data, out_path)

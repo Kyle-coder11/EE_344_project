@@ -1,0 +1,74 @@
+# x2 super-resolution: 100x100 in -> 200x200 out, trained against REAL 200x200 images.
+#
+# The 100x100 branch has nothing above 100 px, so HR comes from the Fruits-360 "original-size"
+# branch (tight crops of ~200-1100 px on white). Each crop is padded to a square with white and
+# resized to 200x200 (= HR); LR is the usual degradation (vaesr.data.degrade) down to 100x100.
+# Padding, not stretching, is how the official 100x100 images were made from these same crops,
+# so the 100x100 training inputs look like the real 100x100 dataset images.
+#
+# The two branches use different class names (only "Tomato 1" exists in both), so this run has
+# its own 20 + 4 classes: chosen to mirror base.yaml's mix of smooth / textured / patterned
+# surfaces, with crops >= ~225 px (HR is a genuine downscale, never an upscale) and images in
+# both Training/ and Test/.
+#
+# Image generation only for now: no validation / final metrics (they cost ~6 model passes per
+# image at 200x200). Sample grids, checkpoints and eval_test.png / eval_heldout.png are still
+# written. To get numbers later: --set train.val_images=512 eval.metrics=true, or run
+# python -m vaesr.eval.evaluate --config configs/cvae_x2_200.yaml on the trained run.
+base: base.yaml
+name: cvae_x2_200
+
+data:
+  dataset_name: fruits-360-original-size
+  repo_url: https://github.com/fruits-360/fruits-360-original-size
+  commit: d08d3d5b1abfdace697870b0f6aeee0a4edb74b4   # HEAD on 2026-11-28 (dataset version 2026.10.26.0)
+  prepared_name: osz24_200
+  scale: 2                 # HR 200x200 -> LR 100x100
+  hr_size: 200
+  train_classes:           # long side of a typical crop in px
+    - apple_red_1            # 445
+    - apple_granny_smith_1   # 480
+    - Banana 3               # 855
+    - Kiwi 3                 # 544
+    - Strawberry 3           # 225
+    - Cherimoya 1            # 592  scaly (stands in for Pineapple)
+    - Tomato 1               # 463
+    - Quince 3               # 484  (Lemon)
+    - Orange 4               # 369
+    - Avocado Black 1        # 468
+    - Plum 4                 # 587  (Pomegranate)
+    - Blackberry 5           # 286  drupelets (Raspberry crops are all < 225 px)
+    - Cactus fruit red 1     # 435  (Rambutan)
+    - Carambola 3            # 365
+    - Pitahaya red 2         # 504
+    - Onion Red 2            # 577  (Eggplant)
+    - Pepper Red 5           # 357
+    - Mushroom champignon 1  # 301  (Cauliflower)
+    - Ginger 1               # 465  knobby (Walnut)
+    - Pear 1                 # 519
+  heldout_classes:         # never seen in training
+    - Peach 4                # 379
+    - Cantaloupe 3           # 755
+    - Gooseberry 1           # 316  (Lychee)
+    - Papaya 2               # 811  (Corn)
+
+model:
+  # Same latent capacity per HR pixel as x4: there 8 z-values per 4x4x3 = 48 HR values, here
+  # 2 per 2x2x3 = 12. The KL is normalised per HR value, so beta_max then means the same thing.
+  z_channels: 2
+
+train:
+  # Batch 64 fits every Colab GPU (T4 16 GB, L4 24 GB, A100 40 GB; the log's mem_gb shows the
+  # real peak). Same 640k training images as base.yaml (32 x 20000), i.e. ~76 epochs; lr scaled
+  # ~sqrt(2) for the doubled batch, KL warm-up kept at the same 25% of training.
+  # Bigger GPU (>= ~22 GB): configs/cvae_x2_200_b192.yaml.
+  batch_size: 64
+  steps: 10000
+  lr: 3.0e-4
+  val_images: 0            # no val metrics, only the sample grid + checkpoint every eval_every
+
+loss:
+  kl_warmup: 2500
+
+eval:
+  metrics: false
