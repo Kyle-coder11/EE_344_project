@@ -10,7 +10,12 @@ Every image is stored at data.hr_size x data.hr_size (default 100; 200 for cvae_
 
     python -m vaesr.data.prepare --config configs/cvae_x4.yaml
 
-Splits (project plan section 2):
+data.source picks where the images come from:
+    git (default)  Fruits-360 via a sparse git checkout (vaesr.data.download); splits below
+    hf             a photo dataset on the Hugging Face Hub (vaesr.data.hf): Stanford Cars,
+                   Stanford Dogs, STL-10; train / val / test, no heldout split
+
+Fruits-360 splits (project plan section 2):
     train   Training/ images of train classes, minus val
     val     random val_fraction of Training/ images of train classes (monitoring only)
     test    Test/ images of train classes
@@ -60,8 +65,21 @@ def _load_images(paths, size):
     return torch.from_numpy(out).permute(0, 3, 1, 2).contiguous()  # (N, 3, H, W)
 
 
+def _source(cfg):
+    src = cfg["data"].get("source", "git")
+    if src not in ("git", "hf"):
+        raise ValueError(f"data.source must be 'git' (Fruits-360) or 'hf' (Hugging Face), got {src!r}")
+    return src
+
+
 def _meta(cfg):
+    """What the prepared file was built from; a cached file is reused only if this matches."""
     d = cfg["data"]
+    if _source(cfg) == "hf":
+        return {"source": "hf", "hf": d["hf"], "train_classes": list(d["train_classes"]),
+                "hr_size": d["hr_size"], "min_side": d.get("min_side", d["hr_size"]),
+                "val_fraction": d["val_fraction"], "seed": cfg["seed"]}
+    # Fruits-360: unchanged keys, so existing caches (subset24, osz24_200) stay valid.
     meta = {k: d[k] for k in ("commit", "train_classes", "heldout_classes", "val_fraction")} | {
         "seed": cfg["seed"]}
     # Only recorded when not the default, so existing 100x100 caches (subset24) stay valid.
@@ -85,6 +103,18 @@ def _copy(src, dst):
 
 
 def build(cfg, out_path):
+    if _source(cfg) == "hf":
+        from vaesr.data import hf
+        data = {"meta": _meta(cfg), **hf.build(cfg)}
+    else:
+        data = _build_fruits(cfg)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(data, out_path)
+    out_path.with_suffix(".json").write_text(json.dumps(_meta(cfg), indent=2))
+    print(f"Saved {out_path} ({out_path.stat().st_size / 1e6:.0f} MB)")
+
+
+def _build_fruits(cfg):
     d = cfg["data"]
     root = fetch(cfg)
     train_classes, heldout_classes = list(d["train_classes"]), list(d["heldout_classes"])
@@ -116,11 +146,7 @@ def build(cfg, out_path):
         print(f"  decoding {name:<8} {len(paths):>6,} images")
         data[name] = {"hr": _load_images(paths, d.get("hr_size", 100)),
                       "label": torch.from_numpy(labels).long()}
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(data, out_path)
-    out_path.with_suffix(".json").write_text(json.dumps(_meta(cfg), indent=2))
-    print(f"Saved {out_path} ({out_path.stat().st_size / 1e6:.0f} MB)")
+    return data
 
 
 def prepare(cfg):

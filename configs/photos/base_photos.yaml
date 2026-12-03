@@ -1,0 +1,60 @@
+# Shared settings for the photo models: 96x96 in -> 192x192 out (x2), trained on real photos
+# from the Hugging Face Hub (vaesr/data/hf.py). The dataset configs next to this file only add
+# which dataset to load:
+#   cvae_cars_x2_192.yaml   Stanford Cars   (~7.7k train photos after the val split)
+#   cvae_dogs_x2_192.yaml   Stanford Dogs   (~13.7k train photos)
+#   stl10_96.yaml           STL-10 car + dog test images: model INPUT only (96 -> 192), not trained on
+#
+# Each photo is cut to its largest centred square and resized to 192x192 (photos with a short side
+# under 192 px are skipped, so a target is never an enlarged image); the 96x96 training input is
+# made from it with the same degradation as every other run (vaesr.data.degrade).
+#
+# Model: identical to the fruit x2 runs (z_channels 2, 64 channels, 6 + 6 blocks), so a photo run
+# can start from a fruit checkpoint (fine-tuning) with train.init_from, e.g.
+#   --set train.init_from=cvae_x2_200_b512 name=photos/cvae_cars_x2_192_ft
+# (a new name: init_from only applies to a run without its own checkpoint yet).
+#
+# Training settings: those of cvae_x2_200_b512.yaml (80 GB A100: batch 512, lr 8e-4, cosine,
+# EMA, hybrid loss, free bits, LPIPS), but sized in epochs, so cars and dogs (different numbers of
+# photos) both get 80 passes over their train set. Run  !pip install -q lpips  first (LPIPS).
+# Smaller GPU? --set train.batch_size=192 train.lr=5e-4 (the step counts follow the batch).
+#
+# Validation against bicubic is ON (val_images, eval.metrics): the photo runs are meant to show
+# the gain over bicubic. Outputs: <Drive>/EE344/runs/photos/<run>/, cache: cache/photos/.
+base: ../base.yaml
+
+data:
+  source: hf               # Hugging Face parquet (vaesr/data/hf.py), not the Fruits-360 git repo
+  scale: 2                 # 96x96 -> 192x192
+  hr_size: 192
+  min_side: 192            # skip photos whose short side is smaller
+  fg_threshold: null       # no white background: whole-image loss and PSNR
+  augment: hflip           # left-right flips only (no upside-down cars or dogs)
+  val_fraction: 0.05
+  heldout_classes: []      # photo datasets have no held-out classes
+
+model:
+  z_channels: 2            # same as the fruit x2 models (needed for init_from)
+
+train:
+  batch_size: 512
+  epochs: 80               # -> steps = 80 x train images / 512 (cars ~1200, dogs ~2150)
+  num_evals: 10            # sample grids + checkpoints + val over the run
+  lr: 8.0e-4
+  lr_schedule: cosine
+  warmup_frac: 0.05
+  min_lr_frac: 0.05
+  ema: 0.996
+  log_every: 25
+  val_images: 256          # val PSNR vs bicubic during training (log.jsonl "val" rows, cell 7)
+
+loss:
+  kl_warmup_frac: 0.25     # KL warm-up over the first 25% of the steps
+  prior_l1: 0.5            # hybrid loss: trains the "model mean" output directly
+  free_bits: 0.05
+  lpips: 0.1               # needs  !pip install -q lpips
+
+eval:
+  metrics: true
+  splits: [test]           # no heldout split for photo datasets
+  batch_size: 128

@@ -1,0 +1,31 @@
+# cvae_x2_200_b768 for an 80 GB A100. It uses the same model, data, loss (prior_l1, free_bits,
+# LPIPS), cosine lr schedule and EMA, and trains on the same number of images
+# (512 x 1250 = 640k, ~76 epochs). Only the batch and the step-based values change.
+#
+# Memory: we measured ~3 GB fixed + ~5 GB per 64 images (without LPIPS), so batch 512 needs
+# ~43 GB. LPIPS (AlexNet on 200x200, with gradients) adds some on top, which leaves about 30 GB
+# spare on 80 GB. Batch 768 (~63 GB plus LPIPS) would be close to the limit, so it isn't used
+# here. If the log's mem_gb stays under ~55 GB, batch 640 would also fit (steps 1000,
+# eval_every 100, kl_warmup 250, lr 9e-4). Out of memory? Use cvae_x2_200_b192.yaml with
+# this file's loss/schedule settings.
+#
+# The A100 trains in bf16 (train.py picks it on Ampere and newer).
+# lr: ~sqrt(512/768) x the b768 lr of 1e-3 -> 8e-4. The warm-up stays at 5%, now ~62 steps.
+#
+# Evaluate against bicubic in a separate process after training (notebook section
+# "Evaluate vs bicubic", or): python -m vaesr.eval.evaluate --config configs/cvae_x2_200_b512.yaml
+#
+# This run has its own name, so it doesn't resume a run that used a different batch.
+base: cvae_x2_200_b768.yaml
+name: cvae_x2_200_b512
+
+train:
+  batch_size: 512
+  steps: 1250
+  lr: 8.0e-4
+  log_every: 25
+  eval_every: 125           # ~10 sample grids / checkpoints, as in the other configs
+  ema: 0.996                # a bit longer average for 1250 steps (0.995 was for 833)
+
+loss:
+  kl_warmup: 312            # 25% of training, as in the other configs

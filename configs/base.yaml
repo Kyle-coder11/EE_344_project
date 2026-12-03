@@ -69,3 +69,10 @@ eval:
   metrics: true            # false = after training only save eval_*.png grids, no metrics.json
   num_samples: 4           # z samples per image for diversity / figure
   grid_images: 8
+  # What vaesr.eval.evaluate (and the evaluation at the end of training) does; --set to override.
+  splits: [test, heldout]  # any of val / test / heldout
+  limit: null              # max images per split; null = all (e.g. 256 for a quick check)
+  batch_size: 128          # eval forward-pass batch; 256 is fine on 24 GB+, 64 on a T4
+  grids: true              # also save eval_<split>.png (LR | bicubic | mean | samples | HR)
+  plot: [svg, png]         # eval_vs_bicubic.<fmt>: model-vs-bicubic figure, whenever metrics run;
+                           # [] or false = no figure

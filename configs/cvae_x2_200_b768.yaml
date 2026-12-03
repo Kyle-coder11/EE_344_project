@@ -1,0 +1,47 @@
+# cvae_x2_200 with batch 768, for a 96 GB GPU (RTX PRO 6000 Blackwell). Same model, data and
+# number of training images (768 x 833 = 640k, ~76 epochs) as cvae_x2_200.yaml; only the batch
+# differs. Measured peak memory: ~8 GB at batch 64, ~13 GB at 128, i.e. ~3 GB fixed + ~5 GB per
+# 64 images -> ~63 GB expected here, leaving ~30 GB headroom (the log's mem_gb shows the real
+# value). Room to spare? batch 1024 (~83 GB) with steps 625, eval_every 62, kl_warmup 156,
+# lr 1.2e-3 should still fit. Out of memory? Use cvae_x2_200_b192.yaml.
+#
+# Only ~833 optimizer steps: each step sees 4x the images of b192, so the lr goes up ~sqrt(4)
+# (5e-4 -> 1e-3). If the loss spikes or the KL collapses early, drop lr to ~7e-4; if samples
+# still look under-trained at the end, raise steps (more epochs) rather than the lr.
+#
+# Evaluation against bicubic is a SEPARATE process, not part of training (notebook section
+# "Evaluate vs bicubic", or): python -m vaesr.eval.evaluate --config configs/cvae_x2_200_b768.yaml
+#   It reads ckpt_last.pt from Drive, so run it after training or in any later session. Watch
+#   gain_fg_mean_vs_bicubic (dB, should be > 0) and beats_bicubic_fg (fraction of images where
+#   the model mean beats bicubic on the fruit, should be well above 0.5).
+# Training itself only saves sample grids + checkpoints. To also log val metrics DURING
+# training (log.jsonl "val" rows, plotted by notebook cell 7): --set train.val_images=512
+#
+# Its own run name: a run's batch size should not change halfway (steps and warm-up are in
+# steps), so start this as a separate run instead of resuming another run with a new batch.
+base: cvae_x2_200.yaml
+name: cvae_x2_200_b768_v2   # new run name: don't resume the old run with a different loss
+
+train:
+  batch_size: 768           # (existing lines stay)
+  steps: 833
+  lr: 1.0e-3
+  log_every: 25
+  eval_every: 83
+  lr_schedule: cosine       # NEW: decay instead of a constant lr
+  warmup_frac: 0.05         # NEW: ~42 warm-up steps; helps at lr 1e-3 with batch 768
+  min_lr_frac: 0.05         # NEW: decay to 5% of lr, not to 0
+  ema: 0.995                # NEW: 0.995 suits an 833-step run; use 0.999 for 10k-step runs
+
+loss:
+  kl_warmup: 208            # (existing)
+  prior_l1: 0.5             # NEW: hybrid loss, trains the "model mean" output directly
+  free_bits: 0.05           # NEW: KL floor per latent channel (nats per element)
+  lpips: 0.1                # NEW: perceptual loss; run  !pip install -q lpips  first
+
+# Optional: replace the step counts with sizes that don't depend on the batch. With these, the b192 and b768 copies differ only in batch_size and lr:
+# train:
+#   epochs: 76                # instead of steps: 833
+#   num_evals: 10             # instead of eval_every: 83
+# loss:
+#   kl_warmup_frac: 0.25      # instead of kl_warmup: 208

@@ -9,10 +9,16 @@ The run's own saved config.yaml decides the scale and image size, so --set name=
 any run whatever --config says.
 
 --input is one image or a folder of PNG/JPG files. An image of exactly the model's input size
-(25x25 for x4, 100x100 for x2_200) goes to the model as it is. Any other image is padded to a
-square with white (the dataset background), resized to the HR size and put through the training
-degradation (vaesr.data.degrade.downsample), so the model gets the same kind of input it was
-trained on.
+(25x25 for x4, 100x100 for x2_200, 96x96 for the photo models) goes to the model as it is.
+Any other image, for a fruit model: padded to a square with white (the dataset background),
+resized to the HR size and put through the training degradation (vaesr.data.degrade.downsample),
+so the model gets the same kind of input it was trained on. For a photo model (trained on
+Stanford Cars / Dogs, data.fg_threshold null): its largest centred square, resized straight to
+the input size; no degradation.
+
+Photo models, e.g. 96 -> 192 on the real STL-10 images (configs/photos/stl10_96.yaml):
+    python -m vaesr.eval.upscale --config configs/photos/cvae_cars_x2_192.yaml \
+        --native-from configs/photos/stl10_96.yaml --demo-split test --demo-images 8
 
 Demo (no --input): saves one main-view image per class (4 classes) of the run's own dataset as
 real LR-size PNG files in <out>/inputs_lr/, then upscales those files. Their HR originals go to
@@ -30,7 +36,8 @@ Outputs (default <run dir>/upscaled/): <name>_input<lr>.png, <name>_bicubic<hr>.
 upscaled.png (300 dpi by default, --dpi).
 
 --layout best: the figure has 4 columns, bicubic | model mean | best of the --samples
-samples (also saved as <name>_best<hr>.png) | the LR input itself (drawn at the same size). "Best" is the sample with the highest PSNR on the
+samples (also saved as <name>_best<hr>.png) | the LR input itself, drawn at its TRUE size (half
+the side of the outputs, its own pixels, not resized). "Best" is the sample with the highest PSNR on the
 fruit (foreground) against the original when one exists (demo, or a reference_hr/ folder): the
 original is used ONLY to pick among samples the model already made, never as model input.
 Without an original (--native-from, or your own images), it is the sample whose downscale
@@ -69,16 +76,17 @@ def hr_size(cfg):
 
 # -- model ----------------------------------------------------------------------------------
 def latest_run(input_side, skip=("smoke",)):
-    """Name of the run with the newest ckpt_last.pt whose model takes input_side x input_side."""
-    found = []
-    for ckpt in (out_root() / "runs").glob("*/ckpt_last.pt"):
+    """Name of the run with the newest ckpt_last.pt whose model takes input_side x input_side.
+    Also looks one folder deeper, so grouped runs ("photos/<name>") are found too."""
+    runs, found = out_root() / "runs", []
+    for ckpt in [*runs.glob("*/ckpt_last.pt"), *runs.glob("*/*/ckpt_last.pt")]:
         saved = ckpt.parent / "config.yaml"
         if ckpt.parent.name in skip or not saved.is_file():
             continue
         with open(saved, encoding="utf-8") as f:
             d = yaml.safe_load(f)["data"]
         if d.get("hr_size", 100) // d["scale"] == input_side:
-            found.append((ckpt.stat().st_mtime, ckpt.parent.name))
+            found.append((ckpt.stat().st_mtime, ckpt.parent.relative_to(runs).as_posix()))
     if not found:
         raise FileNotFoundError(f"No trained run in {out_root() / 'runs'} takes "
                                 f"{input_side}x{input_side} inputs (smoke runs are skipped).")
@@ -143,14 +151,29 @@ def _pad_square(im):
     return canvas
 
 
-def load_inputs(files, scale, hr):
-    """(names, lr) with lr of shape (N, 3, hr // scale, hr // scale)."""
+def load_inputs(files, scale, hr, photo=False):
+    """(names, lr) with lr of shape (N, 3, hr // scale, hr // scale).
+
+    An image of exactly the model's input size is used as it is. Any other size:
+      photo=False (fruit models): padded white, resized to hr, degraded to the input size (the
+        training degradation), so the model gets the kind of input it was trained on.
+      photo=True (models trained on photos, data.fg_threshold null): the largest centred square,
+        resized straight to the input size. No degradation step.
+    """
     lr_size = hr // scale
     names, lrs = [], []
     for f in files:
         im = _read_rgb(f)
         if im.size == (lr_size, lr_size):
             x = _to_tensor(im)
+        elif photo:
+            w, h = im.size
+            s = min(w, h)
+            im = im.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))
+            if s != lr_size:
+                im = im.resize((lr_size, lr_size), Image.BICUBIC)
+            x = _to_tensor(im)
+            print(f"  {f.name}: {w}x{h} -> centred square, resized to {lr_size}x{lr_size}")
         else:
             hr_t = _to_tensor(_pad_square(im))[None]
             hr_t = F.interpolate(hr_t, size=(hr, hr), mode="bicubic", antialias=True,
@@ -171,27 +194,42 @@ def load_references(files, hr):
     return torch.stack(out) if all(t.shape[-2:] == (hr, hr) for t in out) else None
 
 
-def export_demo_inputs(cfg, folder, split="heldout", k=4, native=False):
-    """Write one image per class, for k classes of a split of cfg's prepared dataset, as PNGs.
+def export_demo_inputs(cfg, folder, split="heldout", k=4, native=False, classes=None):
+    """Write k images of a split of cfg's prepared dataset as PNGs, spread over its classes.
 
     native=False: the degraded LR image (the model input) + its HR original in reference_hr/.
-    native=True:  the dataset image itself, at its own size, as the model input; no reference.
+    native=True:  the dataset image itself, at its own size, as the model input; no reference
+                  (e.g. the STL-10 96x96 images for a 96 -> 192 photo model).
 
-    Each class's FIRST image is used. Fruits-360 files sort as "<n>_100.jpg" (the main rotation)
-    before "r_<n>_100.jpg" (rotated about a second axis, the fruit looks tilted), so the first image
-    is always the main view: every row shows the same perspective. The folder is emptied first so
-    images from an earlier demo are not upscaled again.
+    With at least k classes: the FIRST image of k classes. Fruits-360 files sort as "<n>_100.jpg"
+    (the main rotation) before "r_<n>_100.jpg" (rotated about a second axis, the fruit looks
+    tilted), so the first image is always the main view: every row shows the same perspective.
+    With fewer classes (e.g. STL-10 car + dog): the first k // classes images of each class.
+    A split the dataset lacks (photo datasets have no 'heldout') falls back to 'test'.
+    classes: class names to keep (e.g. ["car"] for the car model on STL-10 car + dog); names the
+    dataset doesn't have are ignored, and if none match, every class is used.
+    The folder is emptied first so images from an earlier demo are not upscaled again.
     """
     path = prepared_file(cfg)
     if not path.exists():  # e.g. cell 4 prepared another experiment's dataset this session
         from vaesr.data.prepare import prepare  # fast when the Drive cache has it
         prepare(cfg)
     data = load_prepared(path, "cpu")
+    if split not in data:
+        print(f"Demo: '{cfg['data']['prepared_name']}' has no '{split}' split; using 'test'.")
+        split = "test"
     labels = data[split]["label"]
-    classes = labels.unique(sorted=True)
-    classes = classes[torch.linspace(0, len(classes) - 1, min(k, len(classes))).long()]
-    idx = torch.stack([(labels == c).nonzero()[0, 0] for c in classes])
-    b = Split(data[split], cfg["data"]["scale"]).batch(idx)
+    present = labels.unique(sorted=True)
+    if classes:
+        wanted = torch.tensor([i for i, c in enumerate(data["class_names"]) if c in set(classes)],
+                              dtype=present.dtype)
+        if torch.isin(present, wanted).any():
+            present = present[torch.isin(present, wanted)]
+            print(f"Demo: only class(es) {', '.join(data['class_names'][int(c)] for c in present)}")
+    per_class = max(1, k // len(present))
+    present = present[torch.linspace(0, len(present) - 1, min(k, len(present))).long()]
+    idx = torch.cat([(labels == c).nonzero()[:per_class, 0] for c in present])
+    b = Split(data[split], cfg["data"]["scale"], cfg["data"].get("fg_threshold", 0.94)).batch(idx)
     folder = Path(folder)
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
@@ -206,7 +244,7 @@ def export_demo_inputs(cfg, folder, split="heldout", k=4, native=False):
             save_image(hr, folder / "reference_hr" / name)
     shape = tuple((b["hr"] if native else b["lr"]).shape[-2:])
     print(f"Demo: wrote {len(idx)} {split} images of '{cfg['data']['prepared_name']}' "
-          f"(1 per class, main view{', real dataset images' if native else ''}) "
+          f"({per_class} per class{', real dataset images' if native else ''}) "
           f"as {shape} PNGs to {folder}")
     return folder
 
@@ -218,7 +256,7 @@ def upscale(model, lr, scale, num_samples=3, batch_size=64):
     device = next(model.parameters()).device
     lr_side, hr_side = lr.shape[-1], lr.shape[-1] * scale
     n_samples = num_samples if model.use_latent else 0
-    spec = [(f"input{lr_side}", f"model input\n{lr_side}x{lr_side} (enlarged)"),
+    spec = [(f"input{lr_side}", f"model input\n{lr_side}x{lr_side} (true size)"),
             (f"bicubic{hr_side}", f"bicubic\n{hr_side}x{hr_side}"),
             (f"mean{hr_side}", f"model mean\n{hr_side}x{hr_side}")]
     spec += [(f"sample{i}_{hr_side}", f"model sample {i}\n{hr_side}x{hr_side}")
@@ -258,12 +296,27 @@ def save_pngs(names, cols, out):
 
 
 def figure(names, cols, title=""):
+    """One row per image, one column per method.
+
+    Every panel spans the output size (e.g. 192 px). A smaller image, i.e. the original input
+    (96x96 or 100x100), is drawn at its TRUE size, centred in its panel: half the side, a quarter
+    of the area of the outputs, with its own pixels (no resizing, no frame around the empty space).
+    """
     n, m = min(len(names), FIGURE_ROWS), len(cols)
+    out_side = max(t.shape[-1] for _, _, t in cols)
     fig, axes = plt.subplots(n, m, figsize=(1.8 * m, 1.8 * n + 0.6), squeeze=False)
     for j, (_, col_title, t) in enumerate(cols):
         for i in range(n):
             ax = axes[i][j]
-            ax.imshow(t[i].permute(1, 2, 0).numpy(), interpolation="nearest")
+            img = t[i].permute(1, 2, 0).numpy()
+            side = img.shape[0]
+            if side < out_side:  # the input: true size relative to the outputs
+                o = (out_side - side) / 2
+                ax.imshow(img, interpolation="nearest", extent=(o, o + side, o + side, o))
+                ax.set_xlim(0, out_side), ax.set_ylim(out_side, 0)
+                ax.set_frame_on(False)
+            else:
+                ax.imshow(img, interpolation="nearest")
             ax.set_xticks([]), ax.set_yticks([])
             if i == 0:
                 ax.set_title(col_title, fontsize=9)
@@ -296,6 +349,7 @@ def run(cfg, input=None, out=None, num_samples=3, demo_split="heldout", demo_ima
         raise ValueError(f"run '{cfg['name']}' has no latent (CNN baseline): no samples to pick "
                          "the best from. Use layout='full'.")
     scale, hr = cfg["data"]["scale"], hr_size(cfg)
+    photo = cfg["data"].get("fg_threshold", 0.94) is None  # trained on photos, not fruit on white
     if out is None:
         out = run_dir(cfg) / ("upscaled_native" if (input is None and native_from) else "upscaled")
     out = Path(out)
@@ -306,12 +360,15 @@ def run(cfg, input=None, out=None, num_samples=3, demo_split="heldout", demo_ima
                 raise ValueError(f"--native-from {native_from} has {hr_size(src)}x{hr_size(src)} "
                                  f"images, but run '{cfg['name']}' takes {hr // scale}x"
                                  f"{hr // scale} inputs.")
+            # A photo model only gets the images of its own class(es): the car model the STL-10
+            # cars, the dog model the dogs.
             input = export_demo_inputs(src, out / "inputs_native", demo_split, demo_images,
-                                       native=True)
+                                       native=True,
+                                       classes=cfg["data"]["train_classes"] if photo else None)
         else:
             input = export_demo_inputs(cfg, out / "inputs_lr", demo_split, demo_images)
     files = list_images(input)
-    names, lr = load_inputs(files, scale, hr)
+    names, lr = load_inputs(files, scale, hr, photo=photo)
 
     torch.manual_seed(cfg["seed"])  # same samples every time
     cols = upscale(model, lr, scale, num_samples)
@@ -324,8 +381,8 @@ def run(cfg, input=None, out=None, num_samples=3, demo_split="heldout", demo_ima
         save_pngs(names, [best_col], out)
         print("best sample per image: " + ", ".join(f"{n}: {int(i) + 1}" for n, i in zip(names, idx)))
         side = lr.shape[-1]
-        title = (f"{side}x{side} original\n(model input)" if refs is None
-                 else f"{side}x{side} input\n(original downscaled)")
+        title = (f"{side}x{side} original\n(model input, true size)" if refs is None
+                 else f"{side}x{side} input\n(original downscaled, true size)")
         input_col = (cols[0][0], title, cols[0][2])
         cols = [cols[1], cols[2], best_col, input_col]  # bicubic | mean | best | 100x100 input
     elif refs is not None:
@@ -350,7 +407,8 @@ if __name__ == "__main__":
     ap.add_argument("--samples", type=int, default=3, help="random CVAE samples per image")
     ap.add_argument("--demo-split", default="heldout", choices=["test", "heldout", "val"])
     ap.add_argument("--demo-images", type=int, default=4,
-                    help="number of classes in the demo (1 image each)")
+                    help="images in the demo: 1 per class, or several per class when the "
+                         "dataset has fewer classes (e.g. STL-10 car + dog)")
     ap.add_argument("--native-from", metavar="CONFIG",
                     help="demo on that config's real dataset images (must be the model's input "
                          "size), e.g. configs/cvae_x4.yaml for the 100->200 model")

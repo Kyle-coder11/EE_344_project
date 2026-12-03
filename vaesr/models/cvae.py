@@ -90,19 +90,24 @@ class CVAE(nn.Module):
         return upsample_bicubic(lr, self.scale) + self.upsample(h)
 
     # -- training -------------------------------------------------------------------------
-    def forward(self, lr, hr, label=None):
-        """Training pass. Returns SR (z from the posterior) and the KL map (N, z, h, w)."""
+    def forward(self, lr, hr, label=None, prior_mean=False):
+        """Training pass. Returns (SR with z from the posterior, KL map (N, z, h, w), SR_prior).
+
+        SR_prior is the output decoded from z = mu_p, the "model mean" that evaluation scores;
+        only computed with prior_mean=True (loss.prior_l1 > 0, the hybrid loss), else None.
+        """
         feat = self.encode_lr(lr, label)
         if not self.use_latent:
-            return self.decode(lr, feat), None
+            return self.decode(lr, feat), None, None
         mu_p, logvar_p = self.prior_stats(feat)
         mu_q, logvar_q = self.posterior_stats(feat, hr)
         z = mu_q + torch.randn_like(mu_q) * (0.5 * logvar_q).exp()
+        sr_prior = self.decode(lr, feat, mu_p) if prior_mean else None
         # KL in float32: under fp16 autocast, (mu_q - mu_p)^2 / exp(logvar_p) can overflow.
         mu_p, logvar_p, mu_q, logvar_q = (t.float() for t in (mu_p, logvar_p, mu_q, logvar_q))
         kl = 0.5 * (logvar_p - logvar_q
                     + (logvar_q.exp() + (mu_q - mu_p) ** 2) / logvar_p.exp() - 1)
-        return self.decode(lr, feat, z), kl
+        return self.decode(lr, feat, z), kl, sr_prior
 
     # -- inference ------------------------------------------------------------------------
     @torch.no_grad()

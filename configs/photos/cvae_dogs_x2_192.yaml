@@ -1,0 +1,14 @@
+# Stanford Dogs, 96x96 -> 192x192. Settings: base_photos.yaml.
+# Hugging Face mirror amaye15/stanford-dogs (14,406 train / 6,174 test photos, 120 breeds).
+# Its image column is called pixel_values. Download ~0.75 GB; Drive cache cache/photos/dogs192.pt.
+base: base_photos.yaml
+name: photos/cvae_dogs_x2_192
+
+data:
+  dataset_name: stanford_dogs
+  prepared_name: photos/dogs192
+  train_classes: [dog]
+  hf:
+    repo: amaye15/stanford-dogs
+    revision: "1c0d759b07b42d2a9e9c48283e0a5e1acaa9527d"   # pinned 2026-12-03; report it
+    image_column: pixel_values

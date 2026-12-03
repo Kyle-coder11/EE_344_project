@@ -40,11 +40,14 @@ def load_config(path, overrides=()) -> dict:
     return cfg
 
 
-def cli(description: str) -> tuple[dict, argparse.Namespace]:
-    """Standard CLI: --config FILE [--set key=value ...]."""
-    ap = argparse.ArgumentParser(description=description)
+def cli(description: str, add_args=None) -> tuple[dict, argparse.Namespace]:
+    """Standard CLI: --config FILE [--set key=value ...]. add_args(parser) adds extra options."""
+    ap = argparse.ArgumentParser(description=description,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True, help="e.g. configs/cvae_x4.yaml")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                     help="override config values, e.g. train.steps=500 name=smoke")
+    if add_args:
+        add_args(ap)
     args = ap.parse_args()
     return load_config(args.config, args.set), args

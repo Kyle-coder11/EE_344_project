@@ -8,6 +8,12 @@ Local:  data    -> <repo>/datasets
 
 Override either with the environment variables VAESR_DATA / VAESR_OUT, e.g. to point every
 teammate at a shared Drive folder.
+
+Grouping: a run name or data.prepared_name may contain "/" to keep a family of experiments in
+its own subfolder. The photo (Stanford Cars / Dogs, STL-10) configs use "photos/...":
+    name: photos/cvae_cars_x2_192      -> <out>/runs/photos/cvae_cars_x2_192/   (checkpoints)
+    prepared_name: photos/cars192      -> <out>/cache/photos/cars192.pt         (Drive cache)
+The Fruits-360 runs keep their old places (runs/<name>/), so resuming them still works.
 """
 import importlib.util
 import os

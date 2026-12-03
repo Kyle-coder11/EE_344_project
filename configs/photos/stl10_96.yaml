@@ -1,0 +1,29 @@
+# STL-10 car + dog images at their original 96x96: INPUTS for the photo models (96 -> 192).
+# Never trained on and never downscaled: the 96x96 image goes into the model as it is.
+#
+#   python -m vaesr.eval.upscale --config configs/photos/cvae_cars_x2_192.yaml \
+#       --native-from configs/photos/stl10_96.yaml --demo-split test --demo-images 8
+#
+# Hugging Face mirror tanganke/stl10; only its test file is downloaded (~140 MB): 800 car and
+# 800 dog images (labels 2 and 5 of airplane, bird, car, cat, deer, dog, horse, monkey, ship,
+# truck). Drive cache: cache/photos/stl10_car_dog_96.pt (~90 MB).
+# To add classes later: extend train_classes and label_ids, e.g. airplane: 0, truck: 9.
+base: ../base.yaml
+name: photos/stl10_inputs   # not a training run
+
+data:
+  source: hf
+  dataset_name: stl10
+  prepared_name: photos/stl10_car_dog_96
+  scale: 2
+  hr_size: 96              # stored at its own size: no resizing at all
+  min_side: 96
+  fg_threshold: null
+  train_classes: [car, dog]  # label names in this file (0 = car, 1 = dog)
+  heldout_classes: []
+  hf:
+    repo: tanganke/stl10
+    revision: "49ae7f94508f7feae62baf836db284306eab0b0f"   # pinned 2026-12-03
+    image_column: image
+    splits: {test: test}   # the 8,000 labelled test images, filtered to car + dog below
+    label_ids: {car: 2, dog: 5}

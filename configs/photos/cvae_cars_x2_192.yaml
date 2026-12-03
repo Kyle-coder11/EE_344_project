@@ -1,0 +1,15 @@
+# Stanford Cars, 96x96 -> 192x192. Settings: base_photos.yaml.
+# Hugging Face mirror tanganke/stanford_cars (8,144 train / 8,041 test photos, 196 car models).
+# Only its train + test parquet files are downloaded (~1.3 GB, once per session unless the
+# prepared file is in the Drive cache: cache/photos/cars192.pt, ~1.8 GB).
+base: base_photos.yaml
+name: photos/cvae_cars_x2_192
+
+data:
+  dataset_name: stanford_cars          # download folder on the Colab disk
+  prepared_name: photos/cars192
+  train_classes: [car]                 # the whole dataset is one class
+  hf:
+    repo: tanganke/stanford_cars
+    revision: "9abf6cf7d6dfa7b95152a0d6e791ea9435b47a40"   # pinned 2026-12-03; report it
+    image_column: image

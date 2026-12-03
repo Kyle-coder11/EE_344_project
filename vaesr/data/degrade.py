@@ -21,6 +21,13 @@ def upsample_bicubic(lr: torch.Tensor, scale: int) -> torch.Tensor:
     return up.clamp(0, 1)
 
 
-def foreground_mask(hr: torch.Tensor, threshold: float = 0.94) -> torch.Tensor:
-    """1 where the pixel is fruit, 0 where it is (near-)white background. Shape (N, 1, H, W)."""
+def foreground_mask(hr: torch.Tensor, threshold=0.94) -> torch.Tensor:
+    """1 where the pixel is fruit, 0 where it is (near-)white background. Shape (N, 1, H, W).
+
+    threshold=None (photo datasets, data.fg_threshold: null): there is no background to leave
+    out, so every pixel counts. The masked L1 then equals plain L1 and the "fg" metrics equal
+    the whole-image ones.
+    """
+    if threshold is None:
+        return torch.ones_like(hr[:, :1])
     return (hr.amin(dim=1, keepdim=True) < threshold).to(hr.dtype)
