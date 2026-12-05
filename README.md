@@ -1,32 +1,156 @@
-# EE 344 — CVAE Super-Resolution: from Fruits-360 to general photos
+# CVAE Super-Resolution: from Fruits-360 to General Photos
+
+**EE 344 final project.** Yancheng (Ryan) Chen (ryanch77) · Bryan Zhang (bryan747) · Franklin Fu (zhenyf) · Yi Wang (yiw25)
+
+Code: the `vaesr/` package · Experiments: [`colab.ipynb`](colab.ipynb) · How to run it: [Repository guide](#repository-guide), below the report.
+
+## 1. Introduction
+
+Super-resolution is ill-posed: one low-resolution (LR) image fits many high-resolution (HR) images.
+A network trained only to minimise pixel error predicts the average of those answers, so its output
+is blurry. A **conditional VAE (CVAE)** handles this differently. It learns a latent variable `z`
+conditioned on the LR image. Each sample of `z` decodes to one plausible HR image, so one input
+gives several different outputs. Our design follows VarSR [2], which applies the VAE [1] to
+super-resolution.
+
+We developed the method on **Fruits-360** (×4, 25→100 px). We then tested whether it is specific to
+fruit. The same network, losses and training recipe were trained on **Stanford Cars** (×2, 96→192 px),
+and the result was applied to real 96×96 **STL-10** photos.
+
+**Changes from the proposal.** We use a CVAE instead of a plain VAE, because super-resolution needs
+the latent conditioned on the LR input. The diffusion-model comparison was dropped: it would mean
+training a second model from scratch, not extending this one. The final target moved from
+fruit 100→200 to general photos, because photos test generalisation and have real ground truth at 192×192.
+
+## 2. Method
+
+- **Model.** An LR encoder feeds a Gaussian prior p(z | LR) over a spatial latent. A posterior
+  q(z | LR, HR) is used only in training. The decoder (residual blocks [4], pixel-shuffle
+  upsampling [3]) predicts the detail to add to the bicubic upscale. At test time `z` is either the
+  prior mean (**"mean output"**) or a random draw from the prior (**"sample"**).
+- **Loss.** L1 reconstruction + β·KL(q ‖ p), with β warmed up from 0 to avoid posterior collapse.
+  The photo runs also use an L1 term on the mean output, a free-bits floor on the KL, and an LPIPS
+  term [5] (weight 0.1).
+- **Data.** Each LR input is made by antialiased bicubic downsampling of the HR image, so the exact
+  ground truth is known. The same function is used in training and evaluation.
+  - *Fruits-360* [6]: 24 classes. 20 for training (10,028 train / 530 val / 3,537 test) and
+    4 held out entirely (Peach, Lychee, Corn, Cantaloupe; 644 images).
+  - *Stanford Cars* [7]: each photo is cropped to its centred square and resized to 192×192. Photos
+    smaller than 192 px are skipped, leaving 7,093 train / 380 val / 7,402 test.
+  - *STL-10* [8]: 1,600 real 96×96 car and dog test images. They have no higher-resolution
+    original, so they are used as inputs only.
+- **Training.** AdamW. Fruit: batch 32, lr 2×10⁻⁴, 20,000 steps on a Colab T4 (about 12 min).
+  Cars: batch 512, lr 8×10⁻⁴ with a cosine schedule and EMA weights, 80 epochs (1,108 steps) on an A100.
+- **Metrics.** PSNR = 10·log₁₀(1 / MSE) in decibels, for pixels in [0, 1]. Fruits-360 uses fruit
+  pixels only; photos use the whole image. We report each method's **gain over bicubic** (its PSNR
+  minus bicubic's on the same images). Bicubic's own PSNR differs between image sets, so gains
+  compare across sets better than raw PSNR does. Each +3 dB roughly halves the mean squared error,
+  so a gain of *g* dB means 10^(*g*/10) times lower error than bicubic. We also report sample
+  diversity (mean pairwise L1 between samples). PSNR with the posterior `z` is a diagnostic only,
+  because it uses the HR image.
+
+## 3. Results
+
+### 3.1 Fruits-360, ×4 (25→100)
+
+| Method | Test PSNR (dB) | Test gain over bicubic (dB) | Held-out PSNR (dB) | Held-out gain over bicubic (dB) |
+|---|---|---|---|---|
+| Bicubic | 23.86 | — | 25.34 | — |
+| CNN-L1 baseline (same network, no latent) | 30.22 | **+6.35** | 30.00 | +4.66 |
+| CVAE, mean output | 29.88 | +6.02 | 30.03 | **+4.69** |
+| CVAE, random sample | 27.96 | +4.09 | 28.83 | +3.49 |
+| CVAE, posterior `z` (diagnostic) | 37.18 | +13.32 | 35.97 | +10.63 |
+
+On test fruit, the CVAE mean gains 6.0 dB over bicubic, which is 4× lower squared error. On unseen
+fruit it gains 4.7 dB, about 3× lower. The CVAE mean and the CNN are within 0.34 dB of each other.
+Samples score 1.2–1.9 dB lower, but they show more texture (Figure 1). PSNR rewards the smooth
+average, not one sharp guess.
+
+![Fruits-360 held-out results](report/figures/fruit_heldout.png)
+
+*Figure 1. Held-out fruit, never seen in training. Columns: 25×25 input, bicubic, CVAE mean,
+three CVAE samples, original 100×100. Peach and lychee gain plausible texture. Corn kernels and
+the cantaloupe's net pattern are not recovered.*
+
+### 3.2 Generalisation: Stanford Cars, ×2 (96→192)
+
+The model, losses and recipe are those of the fruit ×2 runs. Only the data changed.
+
+| Method (7,402 test images) | PSNR (dB) | Gain over bicubic (dB) |
+|---|---|---|
+| Bicubic | 27.55 | — |
+| CVAE, mean output | 30.99 | **+3.44** |
+| CVAE, random sample | 29.19 | +1.64 |
+| CVAE, posterior `z` (diagnostic) | 36.47 | +8.92 |
+
+The mean output's +3.44 dB is about 2.2× lower squared error than bicubic. It beats bicubic on
+**100% of the 7,402 test images**. Sample diversity is 0.015.
+The validation gain rises steadily during training and has not fully levelled off at the end (Figure 2).
+
+![Cars: model vs bicubic](report/figures/cars_vs_bicubic.svg)
+
+*Figure 2a. Stanford Cars test set: mean PSNR of bicubic and the CVAE mean output, and the
+per-image gain over bicubic.*
+
+![Cars: training curves](report/figures/cars_training_curves.png)
+
+*Figure 2b. Training on Stanford Cars: L1 loss, KL per latent element (it stays well above 0, so no
+collapse), validation PSNR, and validation gain over bicubic (whole image).*
+
+![Cars: test examples](report/figures/cars_eval_test.jpg)
+
+*Figure 3. Stanford Cars test images. Columns: 96×96 input, bicubic, CVAE mean, three CVAE
+samples, original 192×192.*
+
+### 3.3 Application: real 96×96 STL-10 photos
+
+We upscaled real STL-10 images to 192×192 with the Cars model (Figure 4). These have no
+ground truth, so the comparison with bicubic is visual only. Wheels, edges and lettering come out
+sharper than bicubic. The model was trained only on cars, but it also sharpens the dog images.
+
+![STL-10 upscaled](report/figures/stl10_upscaled.jpg)
+
+*Figure 4. Real STL-10 images, 96→192. Columns: bicubic, CVAE mean, best of 8 samples (the one
+most consistent with the input after downsampling), and the 96×96 input at its true size.*
+
+## 4. Discussion and limitations
+
+- **PSNR favours the mean.** On both datasets, samples trade 1.2–1.9 dB of PSNR for texture. Showing
+  that samples are *better* needs perceptual metrics (SSIM, LPIPS), which we have not reported.
+- **The latent carries real detail.** Posterior `z` beats the prior mean by 5.9–7.3 dB on fruit and
+  5.5 dB on cars. The HR detail is in `z`, but the prior cannot predict all of it from the LR image.
+  A more expressive prior is the clearest next step.
+- **What did not carry over.** Fine repeating texture (corn kernels, cantaloupe netting) on
+  unseen fruit is not recovered.
+- **Limitations.** The Cars results are compared only against bicubic, not a CNN baseline.
+  Training uses synthetic bicubic degradation, and real low-resolution photos differ. Compute
+  (Colab GPUs) limited how many runs and tuning sweeps we could do.
+
+## 5. Conclusion
+
+A VarSR-style CVAE beat bicubic by 6.0 dB at ×4 on fruit (4× lower squared error). Without any
+change to the network, losses or recipe, it also beat bicubic on every Stanford Cars test image at
+×2: +3.44 dB, or 2.2× lower squared error. So the design is not
+specific to fruit. Its random samples add texture that PSNR does not reward.
+
+## References
+
+1. D. P. Kingma and M. Welling, "Auto-Encoding Variational Bayes," ICLR, 2014. arXiv:1312.6114.
+2. S. Hyun and J.-P. Heo, "VarSR: Variational Super-Resolution Network for Very Low Resolution Images," ECCV, 2020.
+3. W. Shi et al., "Real-Time Single Image and Video Super-Resolution Using an Efficient Sub-Pixel Convolutional Neural Network," CVPR, 2016.
+4. B. Lim et al., "Enhanced Deep Residual Networks for Single Image Super-Resolution," CVPR Workshops, 2017.
+5. R. Zhang et al., "The Unreasonable Effectiveness of Deep Features as a Perceptual Metric," CVPR, 2018.
+6. H. Mureșan and M. Oltean, "Fruit recognition from images using deep learning," Acta Univ. Sapientiae, Informatica, 2018.
+7. J. Krause et al., "3D Object Representations for Fine-Grained Categorization," ICCV Workshops, 2013.
+8. A. Coates, A. Ng and H. Lee, "An Analysis of Single-Layer Networks in Unsupervised Feature Learning," AISTATS, 2011.
+
+---
+
+# Repository guide
 
 A conditional VAE (VarSR-style) for super-resolution. It encodes the low-res image, samples a
 spatial latent `z`, and decodes the high-res detail. Because `z` can be resampled, one input gives
 **several plausible outputs**, which a normal CNN upscaler can't do.
-
-## Report goal (changed on 2026-12-03)
-
-**Before:** show that the CVAE upscales **fruit** images (Fruits-360: one fruit on a white background).
-
-**Now:** show that **our training method and autoencoder design are not specific to fruit**: the
-same pipeline, applied without changes to a new, general dataset, still learns to upscale and beats
-bicubic.
-
-- **Validation case: Stanford Cars.** Real photos with cluttered backgrounds, reflections, text
-  and many viewpoints, very different from fruit on white. The car model uses the **same**
-  network (encoder, prior, posterior, decoder, `z_channels: 2`), the **same** losses (hybrid L1, KL
-  with free bits, LPIPS) and the **same** training recipe (cosine lr, EMA, KL warm-up) as the fruit
-  ×2 runs. Only the data changes: real 192×192 photos instead of fruit crops, no white-background
-  mask, and left-right flips only.
-- **The evidence:** PSNR against the real 192×192 photos on the **8,041 Stanford Cars test
-  images**, as gain over bicubic (dB) and the share of images where the model beats bicubic
-  (`vaesr.eval.evaluate`, figure `eval_vs_bicubic.svg`).
-- **Second dataset: Stanford Dogs** (animals), the same way.
-- **Application: STL-10.** The real 96×96 STL-10 car and dog images are upscaled to 192×192 with the
-  matching model. They have no higher-resolution original, so they are never downscaled. They are
-  compared with bicubic **visually** (`vaesr.eval.upscale --native-from configs/photos/stl10_96.yaml`).
-
-The fruit results stay in the report as the starting point the method was developed on.
 
 ## Current capabilities
 
@@ -38,7 +162,7 @@ The fruit results stay in the report as the starting point the method was develo
 | Same ×2 setup at batch 192 for GPUs with ≥ 22 GB (L4/A100) | `configs/cvae_x2_200_b192.yaml` | 🆕 Code ready |
 | Same ×2 setup at batch 768 for a 96 GB RTX PRO 6000, validated against bicubic | `configs/cvae_x2_200_b768.yaml` | 🆕 Code ready |
 | Same ×2 setup at batch 512 for an 80 GB A100 | `configs/cvae_x2_200_b512.yaml` | 🆕 Code ready |
-| **×2 CVAE on general photos, 96→192: Stanford Cars** (validation that the method generalises) | `configs/photos/cvae_cars_x2_192.yaml` | 🆕 Data + training run on Colab (first run 2026-12-03); results pending |
+| **×2 CVAE on general photos, 96→192: Stanford Cars** (validation that the method generalises) | `configs/photos/cvae_cars_x2_192.yaml` | ✅ Trained and evaluated (2026-12-03): +3.44 dB over bicubic, see report §3.2 |
 | ×2 CVAE on general photos, 96→192: Stanford Dogs | `configs/photos/cvae_dogs_x2_192.yaml` | 🆕 Code ready |
 | Upscale real STL-10 96×96 car / dog images → 192×192 (inputs only) | `configs/photos/stl10_96.yaml` + `vaesr.eval.upscale` | 🆕 Code ready; notebook cell 10 (each model gets its own class: cars → STL-10 cars) |
 | Fine-tune a photo model from a fruit checkpoint | `--set train.init_from=<fruit run>` | 🆕 Optional |
@@ -85,6 +209,7 @@ Any config value can be overridden with `--set key=value`. Configs inherit from 
 ```
 344_development/
 ├── README.md
+├── report/figures/              # figures used in the report above (copied from run outputs)
 ├── colab.ipynb                  # Colab launcher: mount Drive → copy code → prepare → train → results
 ├── pyproject.toml               # `pip install -e .` makes `vaesr` importable (optional on Colab)
 ├── configs/                     # every experiment is a YAML file; children inherit via `base:`
@@ -146,6 +271,9 @@ MyDrive/EE344/                        # persistent
 Locally, the same paths fall under `<repo>/datasets` and `<repo>/outputs`. Set `VAESR_DATA`, `VAESR_OUT` or `VAESR_CACHE` to override them.
 
 ## Changelog
+
+**2026-12-04: Final report**
+- The final report is now the top of this README; its figures are in `report/figures/`.
 
 **2026-12-03: Goal change, general photos (uncommitted)**
 - **New report goal:** show that the training method and CVAE design carry over to general
